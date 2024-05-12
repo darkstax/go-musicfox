@@ -1,11 +1,11 @@
 //go:build !darwin
 
-package entry
+package runtime
 
 import "github.com/go-musicfox/go-musicfox/utils"
 
-func AppEntry() {
+func Run(f func()) {
 	defer utils.Recover(false)
 
-	runCLI()
+	f()
 }

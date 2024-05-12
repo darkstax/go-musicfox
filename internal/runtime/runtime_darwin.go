@@ -1,6 +1,6 @@
 //go:build darwin
 
-package entry
+package runtime
 
 import (
 	"github.com/ebitengine/purego/objc"
@@ -10,10 +10,10 @@ import (
 	"github.com/go-musicfox/go-musicfox/utils"
 )
 
-func AppEntry() {
+func Run(f func()) {
 	defer utils.Recover(false)
 
-	var app = cocoa.NSApp()
+	app := cocoa.NSApp()
 	app.SetActivationPolicy(cocoa.NSApplicationActivationPolicyProhibited)
 	app.ActivateIgnoringOtherApps(true)
 
@@ -21,7 +21,7 @@ func AppEntry() {
 	delegate.RegisterDidFinishLaunchingCallback(func(_ objc.ID) {
 		utils.Go(func() {
 			core.Autorelease(func() {
-				runCLI()
+				f()
 				app.Terminate(0)
 			})
 		})
