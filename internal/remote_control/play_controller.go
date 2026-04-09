@@ -1,10 +1,8 @@
+//go:build !darwin
+
 package remote_control
 
-import (
-	"time"
-
-	"github.com/go-musicfox/go-musicfox/internal/macdriver/mediaplayer"
-)
+import "time"
 
 type Controller interface {
 	CtrlPause()
@@ -19,6 +17,6 @@ type Controller interface {
 	CtrlDislikeNowPlaying()
 	CtrlShuffle()
 	CtrlRepeat()
-	CtrlSetRepeat(mode mediaplayer.MPRepeatType)
-	CtrlSetShuffle(mode mediaplayer.MPShuffleType)
+	CtrlSetRepeat(mode any)
+	CtrlSetShuffle(mode any)
 }
