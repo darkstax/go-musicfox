@@ -143,6 +143,9 @@ skipParseErr = false
 # YRC 歌词渲染模式（仅对逐字歌词有效）
 # 可选: "simple"(简单，默认), "smooth"(平滑), "wave"(波浪), "glow"(发光)
 renderMode = "smooth"
+# 是否启用 Taskbar-Lyrics 命名管道歌词输出（仅 Windows，默认关闭）
+# 开启后，歌词以 JSON Lines 写入 \\.\pipe\go-musicfox.lyric.v1，供 Taskbar-Lyrics 独立 EXE 消费
+taskbarPipe = false
 
 # 封面图显示设置（需要支持Kitty图形协议的终端，如Kitty、WezTerm、Ghostty等）
 [main.lyric.cover]

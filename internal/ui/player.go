@@ -80,6 +80,8 @@ type Player struct {
 
 	lyricService *lyric.Service
 
+	taskbarPipeWriter *lyric.LyricPipeWriter // Taskbar-Lyrics 命名管道输出（nil=未启用）
+
 	playErrCount int // 错误计数，当错误连续超过5次，停止播放
 	stateHandler *control.RemoteControl
 	ctrl         chan CtrlSignal
@@ -106,6 +108,9 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 		playlistManager: playlist.NewPlaylistManager(),
 		ctrl:            make(chan CtrlSignal, 10),
 		reporter:        reporter.NewService(reporterOptions...),
+	}
+	if configs.AppConfig.Main.Lyric.TaskbarPipe {
+		p.taskbarPipeWriter = lyric.NewLyricPipeWriter()
 	}
 	var ctx context.Context
 	ctx, p.cancel = context.WithCancel(context.Background())
@@ -136,6 +141,7 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 			case s := <-p.StateChan():
 			p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 			p.updateDesktopLyrics()
+			p.pushTaskbarLyric()
 			if s != types.Stopped {
 					p.netease.Rerender(false)
 					break
@@ -161,6 +167,7 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 
 				// Update desktop lyrics
 				p.updateDesktopLyrics()
+				p.pushTaskbarLyric()
 
 				if p.renderTicker != nil {
 					select {
@@ -510,6 +517,9 @@ func (p *Player) Close() error {
 	if p.stateHandler != nil {
 		p.stateHandler.Release()
 	}
+	if p.taskbarPipeWriter != nil {
+		_ = p.taskbarPipeWriter.Close()
+	}
 	p.Player.Close()
 	return nil
 }
@@ -684,6 +694,33 @@ func modeToLoopStatusAndShuffle(mode types.Mode) (loopStatus string, shuffle boo
 
 func (p *Player) RenderTicker() model.Ticker {
 	return p.renderTicker
+}
+
+func (p *Player) pushTaskbarLyric() {
+	if p.taskbarPipeWriter == nil || p.lyricService == nil {
+		return
+	}
+
+	state := p.lyricService.State()
+
+	// 取当前行/下一行纯文本（LRC 片段原文，不含翻译）
+	var primary, secondary string
+	if state.IsRunning && len(state.Fragments) > 0 {
+		idx := state.CurrentIndex
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(state.Fragments) {
+			idx = len(state.Fragments) - 1
+		}
+		primary = state.Fragments[idx].Content
+		if idx+1 < len(state.Fragments) {
+			secondary = state.Fragments[idx+1].Content
+		}
+	}
+
+	// 内容变化时才写管道（内部节流），避免每个 tick 都写
+	p.taskbarPipeWriter.PushLyric(primary, secondary)
 }
 
 func (p *Player) updateDesktopLyrics() {

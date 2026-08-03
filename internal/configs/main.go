@@ -209,6 +209,8 @@ type LyricConfig struct {
 	Cover CoverConfig `koanf:"cover"`
 	// 桌面歌词设置
 	DesktopLyrics DesktopLyricsConfig `koanf:"desktopLyrics"`
+	// 是否启用 Taskbar-Lyrics 命名管道歌词输出（仅 Windows）
+	TaskbarPipe bool `koanf:"taskbarPipe"`
 }
 
 // DesktopLyricsConfig 桌面歌词设置

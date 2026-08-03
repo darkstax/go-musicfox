@@ -523,6 +523,23 @@ cornerRadius = 16.0
 <details>
 <summary>
 
+### Windows Taskbar-Lyrics 歌词输出
+</summary>
+Windows 下可将当前歌词以 JSON Lines 格式通过命名管道 `\\.\pipe\go-musicfox.lyric.v1` 输出，供 [Taskbar-Lyrics](https://github.com/VisualEhrmanntraut/Taskbar-Lyrics) 等独立工具消费（任务栏歌词）。默认关闭，开启后 go-musicfox 作为管道 client 懒连接、退避重连；工具未运行时无副作用。
+
+#### 配置
+
+```toml
+[main.lyric]
+taskbarPipe = true   # 启用 Taskbar-Lyrics 命名管道歌词输出（仅 Windows）
+```
+
+每行消息格式：`{"type":"lyric","primary":"当前行","secondary":"下一行"}`（UTF-8 纯文本，可为空字符串）。
+
+</details>
+<details>
+<summary>
+
 ### 启动动画
 </summary>
 
