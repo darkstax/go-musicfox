@@ -148,10 +148,10 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 			case <-ctx.Done():
 				return
 			case s := <-p.StateChan():
-			p.stateHandler.SetPlayingInfo(p.PlayingInfo())
-			p.updateDesktopLyrics()
-			p.pushTaskbarLyric()
-			if s != types.Stopped {
+				p.stateHandler.SetPlayingInfo(p.PlayingInfo())
+				p.updateDesktopLyrics()
+				p.pushTaskbarLyric()
+				if s != types.Stopped {
 					p.netease.Rerender(false)
 					break
 				}
