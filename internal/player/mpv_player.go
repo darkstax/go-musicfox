@@ -1,6 +1,7 @@
 package player
 
 import (
+	"bufio"
 	"fmt"
 	"log/slog"
 	"net"
@@ -97,6 +98,7 @@ func (p *mpvPlayer) startDaemon() error {
 		"--log-file=" + ipcLogPath(),
 		"--audio-device=auto", // 自动选择音频设备
 		"--input-media-keys=no",
+		"--media-controls=no",                // 禁用 mpv 内置系统媒体控件，避免与 go-musicfox 的 SMTC 双会话冲突（本地修复）
 		fmt.Sprintf("--volume=%d", p.volume), // 设置音量
 	}
 
@@ -397,7 +399,10 @@ func (p *mpvPlayer) closeIPCConn() {
 	}
 }
 
-// sendCommand 发送 IPC 命令到 mpv
+// sendCommand 发送 IPC 命令到 mpv 并等待响应
+// 注意：mpv IPC 是请求-响应协议，每条命令都会返回一行 JSON；
+// 若不读取响应，响应会在管道缓冲中堆积，最终阻塞 mpv 的命令处理线程，
+// 导致后续命令（如 loadfile）石沉大海（本地修复：只写不读缺陷）
 func (p *mpvPlayer) sendCommand(cmd string) error {
 	conn, err := p.getIPCConn()
 	if err != nil {
@@ -416,6 +421,23 @@ func (p *mpvPlayer) sendCommand(cmd string) error {
 		slog.Error("mpv sendCommand: 写入失败", slogx.Error(err))
 		p.closeIPCConn()
 		return fmt.Errorf("发送命令失败: %v", err)
+	}
+
+	// 读取响应：跳过事件行，直到读到命令响应（含 request_id）或超时
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	reader := bufio.NewReader(conn)
+	for {
+		line, rerr := reader.ReadString('\n')
+		if rerr != nil && line == "" {
+			// 超时/断开：命令可能已送达，不视为致命错误
+			slog.Debug("mpv sendCommand: 读取响应结束", slogx.Error(rerr))
+			break
+		}
+		if strings.Contains(line, "\"request_id\"") {
+			slog.Debug("mpv sendCommand: 收到命令响应", slog.String("response", strings.TrimSpace(line)))
+			break
+		}
+		// 事件行（{"event":...}），继续读
 	}
 	slog.Debug("mpv sendCommand: 发送成功")
 	return nil

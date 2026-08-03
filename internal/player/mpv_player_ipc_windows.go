@@ -14,13 +14,16 @@ import (
 )
 
 // ipcServerPath 返回 Windows named pipe IPC 服务器路径
+// 使用进程 PID 作为后缀，避免多个 musicfox/mpv 实例（含异常退出后的残留进程）
+// 争抢同一个固定管道名导致命令错乱（本地修复：管道名写死缺陷）
 func ipcServerPath() string {
-	return `\\.\pipe\mpvsocket`
+	return fmt.Sprintf(`\\.\pipe\mpvsocket-%d`, os.Getpid())
 }
 
 // ipcLogPath 返回 mpv 日志文件路径（Windows 临时目录）
+// 同样加 PID 后缀，避免多个 mpv 实例写同一个日志文件
 func ipcLogPath() string {
-	return os.TempDir() + `\mpvipc.log`
+	return fmt.Sprintf(`%s\mpvipc-%d.log`, os.TempDir(), os.Getpid())
 }
 
 // pipeAddr implements net.Addr for named pipe
