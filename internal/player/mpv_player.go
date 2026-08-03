@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
@@ -44,7 +47,21 @@ type mpvPlayer struct {
 	timer     *timex.Timer  // 播放位置追踪（参考 mpdPlayer）
 	musicChan chan URLMusic // 异步切歌信号（参考 mpdPlayer）
 
-	watchOnce sync.Once // 确保 watch 只启动一次
+	watchOnce sync.Once // 确保 watch/listen 只启动一次
+
+	// 健康检查与自动重启（mpv 意外死亡/挂死时恢复播放）
+	healthTicker    *time.Ticker  // IPC ping 定时器（5s）
+	healthFailures  int           // 连续 ping 失败计数（仅 health goroutine 访问）
+	lastTimePosBits atomic.Uint64 // 最近一次 ping 到的播放位置（秒，float64 位模式存储）
+	restartMu       sync.Mutex    // 重启收敛锁（保证单飞）
+	restartBackoff  time.Duration
+	lastRestartAt   time.Time     // 重启防抖（ping 与进程死亡通知可能同时触发）
+	generation      atomic.Int32  // mpv 进程代次（每次 startDaemon 递增）
+	daemonReady     atomic.Bool   // 当前代次是否完整启动成功（waitForIPC 通过）
+	exitCh          chan struct{} // 当前代次进程退出通知（Wait goroutine close，restartMu 保护）
+	jobHandle       uintptr       // Windows Job Object（KILL_ON_JOB_CLOSE，退出时随进程回收；非 Windows 恒 0）
+	closeOnce       sync.Once
+	closed          atomic.Bool // 播放器已关闭（替代 closeCh==nil 判断，修复 nil 后 goroutine 永久阻塞问题）
 }
 
 // MpvConfig MPV播放器配置
@@ -76,31 +93,44 @@ func NewMpvPlayer(conf *MpvConfig) *mpvPlayer {
 		closeCh:   make(chan struct{}),
 	}
 
+	// 清理历史遗留的孤儿 mpv 进程（Windows Job Object 未生效的旧版本残留）
+	if err := cleanupOrphanMpv(); err != nil {
+		slog.Warn("mpv daemon: 孤儿进程清理失败", slogx.Error(err))
+	}
+
 	if err := p.startDaemon(); err != nil {
 		slog.Error("mpv daemon: 启动守护进程失败", slogx.Error(err))
 		panic(fmt.Sprintf("MPV守护进程启动失败: %v", err))
 	}
 
+	// 启动健康检查（仅一次，重启不复建 ticker）
+	p.startHealthCheck()
+
 	slog.Info("mpv daemon: 守护进程启动完成", slog.String("ipc", ipcServerPath()))
 	return p
 }
 
-// startDaemon 启动 mpv 守护进程（仅调用一次）
-func (p *mpvPlayer) startDaemon() error {
-	args := []string{
-		"--no-video",                            // 无视频模式
-		"--no-terminal",                         // 不使用终端
-		"--input-ipc-server=" + ipcServerPath(), // IPC通道
-		"--idle",                                // 空闲驻留
-		"--cache=yes",                           // 启用缓存
-		"--demuxer-max-bytes=120MiB",            // 增大缓存容量
-		"--demuxer-readahead-secs=120",          // 增加预读时间
-		"--log-file=" + ipcLogPath(),
+// buildDaemonArgs 构建 mpv 守护进程启动参数（纯函数，便于单测）
+func buildDaemonArgs(ipcPath, logPath string, volume int) []string {
+	return []string{
+		"--no-video",                    // 无视频模式
+		"--no-terminal",                 // 不使用终端
+		"--input-ipc-server=" + ipcPath, // IPC通道
+		"--idle",                        // 空闲驻留
+		"--cache=yes",                   // 启用缓存
+		"--demuxer-max-bytes=120MiB",    // 增大缓存容量
+		"--demuxer-readahead-secs=120",  // 增加预读时间
+		"--log-file=" + logPath,
 		"--audio-device=auto", // 自动选择音频设备
 		"--input-media-keys=no",
-		"--media-controls=no",                // 禁用 mpv 内置系统媒体控件，避免与 go-musicfox 的 SMTC 双会话冲突（本地修复）
-		fmt.Sprintf("--volume=%d", p.volume), // 设置音量
+		"--media-controls=no",              // 禁用 mpv 内置系统媒体控件，避免与 go-musicfox 的 SMTC 双会话冲突（本地修复）
+		fmt.Sprintf("--volume=%d", volume), // 设置音量
 	}
+}
+
+// startDaemon 启动 mpv 守护进程（可重复调用，每次代次+1）
+func (p *mpvPlayer) startDaemon() error {
+	args := buildDaemonArgs(ipcServerPath(), ipcLogPath(), p.volume)
 
 	p.cmd = exec.Command(p.binPath, args...)
 	slog.Info("mpv daemon: 启动mpv进程",
@@ -115,18 +145,49 @@ func (p *mpvPlayer) startDaemon() error {
 	}
 	slog.Info("mpv daemon: mpv进程已启动", slog.Int("pid", p.cmd.Process.Pid))
 
+	// 新代次：进程死亡检测 goroutine（按代次区分，避免旧进程的退出通知杀掉新进程）
+	p.generation.Add(1)
+	gen := p.generation.Load()
+	p.daemonReady.Store(false)
+	exitCh := make(chan struct{})
+	p.exitCh = exitCh
+	cmd := p.cmd // 捕获局部引用，Wait 在旧进程对象上执行，不受后续重启替换 p.cmd 影响
+	go func() {
+		err := cmd.Wait()
+		close(exitCh)
+		slog.Info("mpv daemon: mpv进程退出",
+			slog.Int("pid", cmd.Process.Pid),
+			slog.Int("gen", int(gen)),
+			slogx.Error(err),
+		)
+		// 仅当前代次且完整启动成功过才触发重启（startDaemon 失败由调用方处理）
+		if !p.closed.Load() && p.daemonReady.Load() && p.generation.Load() == gen {
+			p.triggerRestart("mpv进程意外退出", gen)
+		}
+	}()
+
+	// Windows: 将 mpv 挂入 Job Object（KILL_ON_JOB_CLOSE），musicfox 被强杀时 mpv 随进程回收
+	if err := p.attachJobToProcess(); err != nil {
+		slog.Warn("mpv daemon: Job Object挂接失败", slogx.Error(err))
+	}
+
 	// 等待 IPC 就绪
 	slog.Info("mpv daemon: 等待IPC就绪...")
 	if err := p.waitForIPC(); err != nil {
-		_ = p.cmd.Process.Kill()
-		_, _ = p.cmd.Process.Wait()
+		p.closeIPCConn()
+		_ = cmd.Process.Kill()
+		select {
+		case <-exitCh:
+		case <-time.After(3 * time.Second):
+		}
 		return err
 	}
+	p.daemonReady.Store(true)
 	slog.Info("mpv daemon: IPC就绪")
 
-	// 启动事件监听
-	errorx.WaitGoStart(p.listen)
+	// 启动事件监听（仅首次启动；重启时复用现有 goroutine）
 	p.watchOnce.Do(func() {
+		errorx.WaitGoStart(p.listen)
 		go p.watch()
 	})
 	slog.Info("mpv daemon: listen/watch goroutines已启动")
@@ -194,7 +255,7 @@ func (p *mpvPlayer) handleNewSong(music URLMusic) {
 	}
 
 	// 发送 loadfile 命令加载新歌曲
-	cmd := fmt.Sprintf(`{ "command": ["loadfile", %s, "replace"] }`, jsonString(music.URL))
+	cmd := loadfileCmd(music.URL)
 	slog.Info("mpv handleNewSong: 发送loadfile命令", slog.String("cmd", cmd))
 	if err := p.sendCommand(cmd); err != nil {
 		slog.Error("mpv handleNewSong: loadfile失败", slogx.Error(err))
@@ -214,12 +275,18 @@ func (p *mpvPlayer) handleNewSong(music URLMusic) {
 
 	// 创建 timer 追踪播放位置（参考 mpdPlayer）
 	// 使用超长 Duration，歌曲结束依赖 mpv 的 end-file 事件
+	p.timer = p.newPlaybackTimer()
+	p.Resume()
+}
+
+// newPlaybackTimer 创建播放位置追踪 timer（歌曲结束依赖 mpv 的 end-file 事件，Duration 设为超长）
+func (p *mpvPlayer) newPlaybackTimer() *timex.Timer {
 	interval := configs.AppConfig.Main.FrameRate.Interval()
-	slog.Info("mpv handleNewSong: 创建timer",
+	slog.Info("mpv newPlaybackTimer: 创建timer",
 		slog.Duration("interval", interval),
 		slog.String("duration", "8760h"),
 	)
-	p.timer = timex.NewTimer(timex.Options{
+	return timex.NewTimer(timex.Options{
 		Duration:       8760 * time.Hour,
 		TickerInternal: interval,
 		OnRun:          func(started bool) {},
@@ -232,13 +299,11 @@ func (p *mpvPlayer) handleNewSong(music URLMusic) {
 			}
 		},
 	})
-	p.Resume()
+}
 
-	// go p.timer.Run()
-	// slog.Info("mpv handleNewSong: timer已启动")
-
-	// p.setState(types.Playing)
-	// slog.Info("mpv handleNewSong: 完成，状态已设为Playing")
+// loadfileCmd 生成 mpv loadfile 命令（handleNewSong 与重启恢复共用）
+func loadfileCmd(url string) string {
+	return fmt.Sprintf(`{ "command": ["loadfile", %s, "replace"] }`, jsonString(url))
 }
 
 // watch 监听 mpv IPC 事件（end-file 检测）
@@ -324,6 +389,250 @@ func (p *mpvPlayer) watch() {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 健康检查与自动重启
+// ---------------------------------------------------------------------------
+
+// startHealthCheck 启动 IPC ping 健康检查（仅调用一次，重启不复建）
+func (p *mpvPlayer) startHealthCheck() {
+	if p.healthTicker != nil {
+		p.healthTicker.Stop()
+	}
+	p.healthTicker = time.NewTicker(5 * time.Second)
+	go func() {
+		slog.Info("mpv health: 健康检查已启动（5s间隔）")
+		for {
+			select {
+			case <-p.closeCh:
+				slog.Info("mpv health: 收到关闭信号，退出")
+				return
+			case <-p.healthTicker.C:
+			}
+			if p.closed.Load() {
+				return
+			}
+			resp, err := p.getProperty("time-pos")
+			if err != nil {
+				p.healthFailures++
+				slog.Warn("mpv health: ping失败",
+					slog.Int("failures", p.healthFailures),
+					slogx.Error(err),
+				)
+				if p.healthFailures >= 3 {
+					p.healthFailures = 0
+					go p.triggerRestart("mpv连续3次ping失败")
+				}
+				continue
+			}
+			p.healthFailures = 0
+			if v, ok := parseTimePos(resp); ok && v >= 0 {
+				p.lastTimePosBits.Store(math.Float64bits(v)) // 记录最近播放位置（秒），重启后用于 seek 恢复
+			}
+		}
+	}()
+}
+
+// parseTimePos 从 get_property 响应 JSON 中解析 data 数值（无 data 或 data 非数值返回 false）
+func parseTimePos(resp string) (float64, bool) {
+	idx := strings.Index(resp, `"data":`)
+	if idx < 0 {
+		return 0, false
+	}
+	rest := strings.TrimLeft(resp[idx+len(`"data":`):], " \t")
+	end := 0
+	for end < len(rest) {
+		c := rest[end]
+		if (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E' {
+			end++
+			continue
+		}
+		break
+	}
+	if end == 0 {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(rest[:end], 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// triggerRestart 请求重启 mpv（重启收敛：restartMu 单飞；带 gen 的请求仅作用于自己那代进程）
+func (p *mpvPlayer) triggerRestart(reason string, gen ...int32) {
+	p.restartMu.Lock()
+	defer p.restartMu.Unlock()
+
+	if p.closed.Load() {
+		return
+	}
+	// 旧代次的退出通知：新进程可能已启动，忽略
+	if len(gen) > 0 && p.generation.Load() != gen[0] {
+		slog.Debug("mpv restart: 忽略旧代次重启请求", slog.Int("gen", int(gen[0])))
+		return
+	}
+	// ping 触发的防抖：与进程死亡通知可能同时触发，2 秒内合并
+	if len(gen) == 0 && !p.lastRestartAt.IsZero() && time.Since(p.lastRestartAt) < 2*time.Second {
+		slog.Debug("mpv restart: 防抖跳过重复重启请求")
+		return
+	}
+
+	p.restartDaemonLocked(reason, gen...)
+}
+
+// restartDaemonLocked 执行重启（调用方必须持有 restartMu）
+func (p *mpvPlayer) restartDaemonLocked(reason string, gen ...int32) {
+	if p.restartBackoff == 0 {
+		p.restartBackoff = time.Second
+	}
+	p.lastRestartAt = time.Now()
+	slog.Warn("mpv restart: 开始重启",
+		slog.String("reason", reason),
+		slog.Int("gen", int(p.generation.Load())),
+	)
+
+	// 1. 清理旧进程与连接
+	p.cleanupProcess()
+
+	// 2. 重新启动（含 Job Object 挂接 + 新代次死亡检测）
+	if err := p.startDaemon(); err != nil {
+		p.restartBackoff *= 2
+		if p.restartBackoff > 10*time.Second {
+			p.restartBackoff = 10 * time.Second
+		}
+		slog.Error("mpv restart: 重启失败",
+			slog.Duration("nextRetry", p.restartBackoff),
+			slogx.Error(err),
+		)
+		if !p.closed.Load() {
+			// 带当前代次触发：绕过 ping 防抖，且若期间已有重启成功（代次变化）则自动忽略
+			gen := p.generation.Load()
+			go func() {
+				time.Sleep(p.restartBackoff)
+				p.triggerRestart("重启失败自动重试: "+reason, gen)
+			}()
+		}
+		return
+	}
+	p.restartBackoff = time.Second
+	slog.Info("mpv restart: 重启成功，恢复播放状态")
+
+	// 3. 恢复播放
+	p.restorePlayback()
+}
+
+// cleanupProcess 清理旧 mpv 进程与播放状态（调用方必须持有 restartMu）
+func (p *mpvPlayer) cleanupProcess() {
+	// 关闭 IPC 命令连接
+	p.closeIPCConn()
+
+	// 停止 timer
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+
+	// 旧进程若未被 Wait 回收（exitCh 未关闭），强制结束
+	exitCh := p.exitCh
+	cmd := p.cmd
+	waitReturned := false
+	if exitCh != nil {
+		select {
+		case <-exitCh: // 非阻塞探测：已关闭则 Wait 已返回
+			waitReturned = true
+		default:
+		}
+	}
+	if cmd != nil && cmd.Process != nil && !waitReturned {
+		slog.Warn("mpv cleanup: 旧进程仍在运行，强制结束", slog.Int("pid", cmd.Process.Pid))
+		_ = cmd.Process.Kill()
+		select {
+		case <-exitCh:
+		case <-time.After(2 * time.Second):
+			slog.Warn("mpv cleanup: 等待旧进程退出超时")
+		}
+	}
+	p.cmd = nil
+}
+
+// restorePlayback 重启后恢复播放状态（音量/当前歌曲/暂停状态/播放位置）
+// 注意：不重建 listen 的 musicChan 消费链（listen goroutine 仍在运行）
+func (p *mpvPlayer) restorePlayback() {
+	// 恢复音量
+	_ = p.sendCommand(fmt.Sprintf(`{ "command": ["set_property", "volume", %d] }`, p.volume))
+
+	// 无当前歌曲或不在播放/暂停状态，仅恢复音量即可
+	if p.curMusic.URL == "" {
+		return
+	}
+	switch p.state {
+	case types.Playing, types.Paused:
+	default:
+		return
+	}
+
+	// 重新 loadfile 当前歌曲
+	cmd := loadfileCmd(p.curMusic.URL)
+	slog.Info("mpv restorePlayback: 重新加载当前歌曲",
+		slog.String("url", p.curMusic.URL),
+		slog.Any("state", p.state),
+		slog.Float64("timePos", math.Float64frombits(p.lastTimePosBits.Load())),
+	)
+	if err := p.sendCommand(cmd); err != nil {
+		slog.Error("mpv restorePlayback: loadfile失败", slogx.Error(err))
+		return
+	}
+	if title := buildMpvMediaTitle(p.curMusic); title != "" {
+		_ = p.sendCommand(fmt.Sprintf(`{ "command": ["set_property", "media-title", %s] }`, jsonString(title)))
+	}
+
+	// 重建 timer 并恢复暂停状态
+	p.timer = p.newPlaybackTimer()
+	if p.state == types.Paused {
+		_ = p.sendCommand(`{ "command": ["set_property", "pause", true] }`)
+	} else {
+		_ = p.sendCommand(`{ "command": ["set_property", "pause", false] }`)
+		go p.timer.Run()
+	}
+
+	// 恢复播放位置（仅当有实际进度且超过 2s，避免 seek 到开头附近的抖动）
+	lastTimePos := math.Float64frombits(p.lastTimePosBits.Load())
+	if lastTimePos > 2 {
+		_ = p.sendCommand(fmt.Sprintf(`{ "command": ["set_property", "time-pos", %f] }`, lastTimePos))
+		p.timer.SetPassed(time.Duration(lastTimePos * float64(time.Second)))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 孤儿 mpv 进程判定（跨平台纯函数，Windows 清理实现见 mpv_player_windows.go）
+// ---------------------------------------------------------------------------
+
+// isOrphanMpvCmdline 判断一条 mpv 命令行是否为 go-musicfox 残留的孤儿进程。
+// 规则：命令行含 mpvsocket-<X>（go-musicfox 专属管道命名）且 X 为有效进程号，
+// X 不是当前 musicfox 实例且 X 不在存活进程集合中（宿主已消失）→ 判定为孤儿。
+func isOrphanMpvCmdline(cmdline string, currentPID uint32, alivePIDs map[uint32]bool) bool {
+	const marker = `mpvsocket-`
+	idx := strings.Index(cmdline, marker)
+	if idx < 0 {
+		return false
+	}
+	rest := cmdline[idx+len(marker):]
+	var pid uint64
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		pid = pid*10 + uint64(rest[digits]-'0')
+		digits++
+	}
+	if digits == 0 {
+		return false // 无数字后缀，不属于 go-musicfox 管道命名
+	}
+	owner := uint32(pid)
+	if owner == 0 || owner == currentPID {
+		return false // 无效 PID，或当前实例自己的 mpv（可能已启动），不动
+	}
+	return !alivePIDs[owner] // 宿主进程已不存在 → 孤儿，可清理
 }
 
 func buildMpvMediaTitle(music URLMusic) string {
@@ -673,6 +982,25 @@ func (p *mpvPlayer) DownVolume() {
 func (p *mpvPlayer) Close() {
 	slog.Info("mpv Close: 开始关闭播放器")
 
+	// 持锁：确保与重启互斥（重启中则等待完成；已关闭则直接返回）
+	p.restartMu.Lock()
+	defer p.restartMu.Unlock()
+	if p.closed.Load() {
+		slog.Info("mpv Close: 播放器已关闭，直接返回")
+		return
+	}
+	p.closed.Store(true)
+
+	// 通知 listen/watch 退出（只 close 一次，不置 nil，修复 goroutine 永久阻塞问题）
+	p.closeOnce.Do(func() {
+		close(p.closeCh)
+	})
+
+	// 停止健康检查
+	if p.healthTicker != nil {
+		p.healthTicker.Stop()
+	}
+
 	// 停止 timer
 	if p.timer != nil {
 		slog.Debug("mpv Close: 停止timer")
@@ -680,36 +1008,32 @@ func (p *mpvPlayer) Close() {
 		p.timer = nil
 	}
 
-	// 关闭信号通道，通知 listen/watch 退出
-	if p.closeCh != nil {
-		slog.Debug("mpv Close: 关闭closeCh信号通道")
-		close(p.closeCh)
-		p.closeCh = nil
-	}
-
 	// 关闭 IPC 命令连接
 	p.closeIPCConn()
 
 	// 发送 quit 命令让 mpv 正常退出
-	slog.Info("mpv Close: 发送quit命令")
-	if err := p.sendCommand(`{ "command": ["quit"] }`); err != nil {
-		slog.Warn("mpv Close: quit命令发送失败（可能已断开）", slogx.Error(err))
-	}
-
-	// 等待 mpv 退出
 	if p.cmd != nil && p.cmd.Process != nil {
+		slog.Info("mpv Close: 发送quit命令")
+		if err := p.sendCommand(`{ "command": ["quit"] }`); err != nil {
+			slog.Warn("mpv Close: quit命令发送失败（可能已断开）", slogx.Error(err))
+		}
+
+		// 等待 mpv 退出（退出信号由死亡检测 goroutine 的 Wait 提供，避免二次 Wait）
 		slog.Info("mpv Close: 等待mpv进程退出", slog.Int("pid", p.cmd.Process.Pid))
-		done := make(chan struct{})
-		go func() {
-			_, _ = p.cmd.Process.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-			slog.Info("mpv Close: mpv进程正常退出")
-		case <-time.After(3 * time.Second):
-			slog.Warn("mpv Close: 超时未退出，强制Kill")
-			_ = p.cmd.Process.Kill()
+		exitCh := p.exitCh
+		if exitCh != nil {
+			select {
+			case <-exitCh:
+				slog.Info("mpv Close: mpv进程正常退出")
+			case <-time.After(3 * time.Second):
+				slog.Warn("mpv Close: 超时未退出，强制Kill")
+				_ = p.cmd.Process.Kill()
+				select {
+				case <-exitCh:
+				case <-time.After(2 * time.Second):
+					slog.Warn("mpv Close: 强制结束后仍无退出信号")
+				}
+			}
 		}
 		p.cmd = nil
 	}
