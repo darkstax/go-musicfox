@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/anhoder/foxful-cli/model"
@@ -111,6 +112,14 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 	}
 	if configs.AppConfig.Main.Lyric.TaskbarPipe {
 		p.taskbarPipeWriter = lyric.NewLyricPipeWriter()
+		// 任务栏歌词窗口配置：连接建立后由 writer 自动补发 config 消息
+		lyricCfg := configs.AppConfig.Main.Lyric
+		p.taskbarPipeWriter.SetTaskbarConfig(
+			lyricCfg.TaskbarAlignment,
+			lyricCfg.TaskbarFontFamily,
+			lyricCfg.TaskbarFontSizePrimary,
+			lyricCfg.TaskbarFontSizeSecondary,
+		)
 	}
 	var ctx context.Context
 	ctx, p.cancel = context.WithCancel(context.Background())
@@ -703,24 +712,56 @@ func (p *Player) pushTaskbarLyric() {
 
 	state := p.lyricService.State()
 
-	// 取当前行/下一行纯文本（LRC 片段原文，不含翻译）
+	// 取当前行/下一行纯文本；secondary 优先当前行翻译，无翻译时为下一行原文
 	var primary, secondary string
-	if state.IsRunning && len(state.Fragments) > 0 {
-		idx := state.CurrentIndex
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= len(state.Fragments) {
-			idx = len(state.Fragments) - 1
-		}
-		primary = state.Fragments[idx].Content
-		if idx+1 < len(state.Fragments) {
-			secondary = state.Fragments[idx+1].Content
+	if state.IsRunning {
+		if state.YRCEnabled && len(state.YRCLines) > 0 {
+			// YRC 逐字歌词：当前行 Words 顺序拼接为 primary
+			idx := state.YRCLineIndex
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= len(state.YRCLines) {
+				idx = len(state.YRCLines) - 1
+			}
+			primary = joinYRCWords(state.YRCLines[idx])
+			if state.ShowTranslation && state.YRCLines[idx].TranslatedLyric != "" {
+				secondary = state.YRCLines[idx].TranslatedLyric
+			} else if idx+1 < len(state.YRCLines) {
+				secondary = joinYRCWords(state.YRCLines[idx+1])
+			}
+		} else if len(state.Fragments) > 0 {
+			idx := state.CurrentIndex
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= len(state.Fragments) {
+				idx = len(state.Fragments) - 1
+			}
+			primary = state.Fragments[idx].Content
+			trans := ""
+			if state.ShowTranslation {
+				trans = state.TranslatedFragments[state.Fragments[idx].StartTimeMs]
+			}
+			if trans != "" {
+				secondary = trans
+			} else if idx+1 < len(state.Fragments) {
+				secondary = state.Fragments[idx+1].Content
+			}
 		}
 	}
 
 	// 内容变化时才写管道（内部节流），避免每个 tick 都写
 	p.taskbarPipeWriter.PushLyric(primary, secondary)
+}
+
+// joinYRCWords 将 YRC 行的 Words 顺序拼接为纯文本（与歌词渲染的拼接方式一致）。
+func joinYRCWords(line lyric.YRCLine) string {
+	var b strings.Builder
+	for _, word := range line.Words {
+		b.WriteString(word.Word)
+	}
+	return b.String()
 }
 
 func (p *Player) updateDesktopLyrics() {

@@ -146,6 +146,15 @@ renderMode = "smooth"
 # 是否启用 Taskbar-Lyrics 命名管道歌词输出（仅 Windows，默认关闭）
 # 开启后，歌词以 JSON Lines 写入 \\.\pipe\go-musicfox.lyric.v1，供 Taskbar-Lyrics 独立 EXE 消费
 taskbarPipe = false
+# 任务栏歌词窗口水平对齐方式（仅 Windows，Taskbar-Lyrics 使用）
+# 可选: "auto"(自动, 默认), "left"(靠左), "center"(居中), "right"(靠右)
+taskbarAlignment = "auto"
+# 任务栏歌词字体名称（仅 Windows）
+taskbarFontFamily = "Microsoft YaHei UI"
+# 任务栏歌词原文行字体大小（像素，仅 Windows）
+taskbarFontSizePrimary = 14
+# 任务栏歌词翻译/下一行字体大小（像素，仅 Windows）
+taskbarFontSizeSecondary = 14
 
 # 封面图显示设置（需要支持Kitty图形协议的终端，如Kitty、WezTerm、Ghostty等）
 [main.lyric.cover]

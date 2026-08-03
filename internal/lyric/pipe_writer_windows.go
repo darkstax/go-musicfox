@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,6 +25,13 @@ type pipeLyricMsg struct {
 	Type      string `json:"type"`
 	Primary   string `json:"primary"`
 	Secondary string `json:"secondary"`
+}
+
+// pipeConfigMsg 是推送到管道的 config 消息，携带任务栏歌词窗口配置。
+// 注意：config 内所有值均为字符串（C++ setConfig 分发表接收 string）。
+type pipeConfigMsg struct {
+	Type   string            `json:"type"`
+	Config map[string]string `json:"config"`
 }
 
 // LyricPipeWriter 将歌词以 JSON Lines 形式推送到 Taskbar-Lyrics 命名管道。
@@ -44,6 +52,8 @@ type LyricPipeWriter struct {
 	lastPrimary   string // 上次成功推送的内容（节流去重）
 	lastSecondary string
 
+	taskbarConfig map[string]string // 任务栏歌词窗口配置（连接建立后自动补发）
+
 	backoff     time.Duration // 当前退避间隔
 	lastAttempt time.Time     // 上次连接尝试时间
 }
@@ -51,6 +61,74 @@ type LyricPipeWriter struct {
 // NewLyricPipeWriter 创建管道写入器（懒连接，首次 PushLyric 才尝试连接）。
 func NewLyricPipeWriter() *LyricPipeWriter {
 	return &LyricPipeWriter{backoff: time.Second}
+}
+
+// SetTaskbarConfig 设置任务栏歌词窗口配置（对齐方式、字体、字号），
+// 并转成字符串键值写入 config map（对齐方式映射为 C++ 语义数字码）。
+// 配置只在设置时发送；若此时尚未连接，连接（含重连）成功后自动补发。
+func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePrimary, sizeSecondary int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	cfg := map[string]string{
+		"window_alignment": taskbarAlignmentCode(alignment),
+		"font_family":      fontFamily,
+		"size_primary":     strconv.Itoa(sizePrimary),
+		"size_secondary":   strconv.Itoa(sizeSecondary),
+	}
+	if equalStringMap(w.taskbarConfig, cfg) {
+		return // 配置未变化
+	}
+	w.taskbarConfig = cfg
+	if w.handle != 0 {
+		w.sendConfigLocked()
+	}
+}
+
+// equalStringMap 比较两个字符串 map 是否完全一致（nil 视为空）。
+func equalStringMap(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+// taskbarAlignmentCode 将配置中的对齐方式字符串映射为 C++ 语义数字码
+// （0=auto 1=left 2=center 3=right），未知值回退为 auto。
+func taskbarAlignmentCode(alignment string) string {
+	switch alignment {
+	case "left":
+		return "1"
+	case "center":
+		return "2"
+	case "right":
+		return "3"
+	default:
+		return "0"
+	}
+}
+
+// sendConfigLocked 写入 config 消息（调用方需持有 mu；
+// 未连接或尚无配置时跳过，连接建立后自动补发）。
+func (w *LyricPipeWriter) sendConfigLocked() {
+	if w.handle == 0 || len(w.taskbarConfig) == 0 {
+		return
+	}
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(pipeConfigMsg{Type: "config", Config: w.taskbarConfig}); err != nil {
+		slog.Error("Taskbar lyric pipe: encode config message failed", "error", err)
+		return
+	}
+	var written uint32
+	if err := windows.WriteFile(w.handle, buf.Bytes(), &written, nil); err != nil {
+		// config 不做重试/节流：写失败由后续 PushLyric 触发重连，重连成功后自动补发
+		slog.Debug("Taskbar lyric pipe: config write failed", "error", err)
+	}
 }
 
 // PushLyric 推送一行歌词。内容与上次成功推送相同时跳过（节流），
@@ -137,6 +215,8 @@ func (w *LyricPipeWriter) tryConnectLocked() bool {
 	w.handle = handle
 	w.backoff = time.Second
 	slog.Info("Taskbar lyric pipe: connected", "pipe", taskbarPipeName)
+	// 连接（含重连）成功后自动补发 config，保证先开 musicfox 后开 Taskbar-Lyrics 时配置不丢
+	w.sendConfigLocked()
 	return true
 }
 

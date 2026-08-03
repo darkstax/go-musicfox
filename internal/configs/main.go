@@ -211,6 +211,14 @@ type LyricConfig struct {
 	DesktopLyrics DesktopLyricsConfig `koanf:"desktopLyrics"`
 	// 是否启用 Taskbar-Lyrics 命名管道歌词输出（仅 Windows）
 	TaskbarPipe bool `koanf:"taskbarPipe"`
+	// 任务栏歌词窗口水平对齐方式：auto(自动)/left(左)/center(居中)/right(右)
+	TaskbarAlignment string `koanf:"taskbarAlignment"`
+	// 任务栏歌词字体名称
+	TaskbarFontFamily string `koanf:"taskbarFontFamily"`
+	// 任务栏歌词原文行字体大小（像素）
+	TaskbarFontSizePrimary int `koanf:"taskbarFontSizePrimary"`
+	// 任务栏歌词翻译/下一行字体大小（像素）
+	TaskbarFontSizeSecondary int `koanf:"taskbarFontSizeSecondary"`
 }
 
 // DesktopLyricsConfig 桌面歌词设置

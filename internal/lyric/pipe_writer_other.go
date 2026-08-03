@@ -15,5 +15,8 @@ func NewLyricPipeWriter() *LyricPipeWriter {
 // PushLyric 空操作（非 Windows 平台无管道功能）。
 func (w *LyricPipeWriter) PushLyric(_, _ string) {}
 
+// SetTaskbarConfig 空操作（非 Windows 平台无管道功能）。
+func (w *LyricPipeWriter) SetTaskbarConfig(_, _ string, _, _ int) {}
+
 // Close 空操作。
 func (w *LyricPipeWriter) Close() error { return nil }
