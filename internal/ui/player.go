@@ -751,8 +751,22 @@ func (p *Player) pushTaskbarLyric() {
 		}
 	}
 
+	// 间奏/空段落处理：当前行内容为空但歌词集非空（主歌副歌间隔、暂停）时
+	// 不推送——任务栏保持上一行歌词显示，而不是清空成占位文本。
+	// 无歌词（歌词集为空）时仍照常推空串，C++ 侧显示"等待 go-musicfox…"占位。
+	if shouldSkipTaskbarPush(primary, len(state.Fragments) > 0 || len(state.YRCLines) > 0) {
+		return
+	}
+
 	// 内容变化时才写管道（内部节流），避免每个 tick 都写
 	p.taskbarPipeWriter.PushLyric(primary, secondary)
+}
+
+// shouldSkipTaskbarPush 判定是否跳过任务栏歌词推送：
+// 当前行内容为空但歌词集非空（间奏空段落/暂停）时为 true，
+// 此时任务栏维持上一行显示而非清空成占位。
+func shouldSkipTaskbarPush(primary string, hasLyricLines bool) bool {
+	return primary == "" && hasLyricLines
 }
 
 // joinYRCWords 将 YRC 行的 Words 顺序拼接为纯文本（与歌词渲染的拼接方式一致）。
