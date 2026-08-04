@@ -209,6 +209,8 @@ type LyricConfig struct {
 	DesktopLyrics DesktopLyricsConfig `koanf:"desktopLyrics"`
 	// 是否启用 Taskbar-Lyrics 命名管道歌词输出（仅 Windows）
 	TaskbarPipe bool `koanf:"taskbarPipe"`
+	// Taskbar-Lyrics 可执行文件路径（可选）；为空时自动搜索：安装目录 → musicfox 同目录 → PATH
+	TaskbarPipeBin string `koanf:"taskbarPipeBin"`
 	// 任务栏歌词窗口水平对齐方式：auto(自动)/left(左)/center(居中)/right(右)
 	TaskbarAlignment string `koanf:"taskbarAlignment"`
 	// 任务栏歌词字体名称

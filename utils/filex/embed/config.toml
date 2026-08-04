@@ -146,6 +146,11 @@ renderMode = "smooth"
 # 是否启用 Taskbar-Lyrics 命名管道歌词输出（仅 Windows，默认关闭）
 # 开启后，歌词以 JSON Lines 写入 \\.\pipe\go-musicfox.lyric.v1，供 Taskbar-Lyrics 独立 EXE 消费
 taskbarPipe = false
+# Taskbar-Lyrics 可执行文件路径（可选，仅 Windows）
+# 为空时自动搜索：安装目录(%LOCALAPPDATA%\Programs\Taskbar-Lyrics) → musicfox 同目录 → PATH；
+# 开启 taskbarPipe 且工具未运行时，musicfox 启动时自动拉起它
+# taskbarPipeBin = "C:\\Tools\\taskbar-lyrics.exe"
+taskbarPipeBin = ""
 # 任务栏歌词窗口水平对齐方式（仅 Windows，Taskbar-Lyrics 使用）
 # 可选: "auto"(自动, 默认), "left"(靠左), "center"(居中), "right"(靠右)
 taskbarAlignment = "auto"

@@ -111,6 +111,8 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 		reporter:        reporter.NewService(reporterOptions...),
 	}
 	if configs.AppConfig.Main.Lyric.TaskbarPipe {
+		// 工具未运行时自动拉起（搜索：taskbarPipeBin 配置 → 安装目录 → 同目录 → PATH）
+		lyric.EnsureTaskbarLyricsRunning(configs.AppConfig.Main.Lyric.TaskbarPipeBin)
 		p.taskbarPipeWriter = lyric.NewLyricPipeWriter()
 		// 任务栏歌词窗口配置：连接建立后由 writer 自动补发 config 消息
 		lyricCfg := configs.AppConfig.Main.Lyric
