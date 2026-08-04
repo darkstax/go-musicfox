@@ -121,6 +121,8 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 			lyricCfg.TaskbarFontFamily,
 			lyricCfg.TaskbarFontSizePrimary,
 			lyricCfg.TaskbarFontSizeSecondary,
+			lyricCfg.TaskbarColorPrimary,
+			lyricCfg.TaskbarColorSecondary,
 		)
 	}
 	var ctx context.Context

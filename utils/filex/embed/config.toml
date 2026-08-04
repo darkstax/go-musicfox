@@ -151,6 +151,13 @@ taskbarPipe = false
 # 开启 taskbarPipe 且工具未运行时，musicfox 启动时自动拉起它
 # taskbarPipeBin = "C:\\Tools\\taskbar-lyrics.exe"
 taskbarPipeBin = ""
+# 任务栏歌词原文颜色（仅 Windows，可选；十六进制 0xAARRGGBB）
+# 例：0xFFFFFFFF 白色 / 0xFF4FC3F7 浅蓝；留空 = 工具默认（白色）
+# taskbarColorPrimary = "0xFFFFFFFF"
+taskbarColorPrimary = ""
+# 任务栏歌词翻译/下一行颜色（同上格式，留空 = 工具默认）
+# taskbarColorSecondary = "0xFFB0B0B0"
+taskbarColorSecondary = ""
 # 任务栏歌词窗口水平对齐方式（仅 Windows，Taskbar-Lyrics 使用）
 # 可选: "auto"(自动, 默认), "left"(靠左), "center"(居中), "right"(靠右)
 taskbarAlignment = "auto"

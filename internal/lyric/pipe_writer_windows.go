@@ -66,7 +66,7 @@ func NewLyricPipeWriter() *LyricPipeWriter {
 // SetTaskbarConfig 设置任务栏歌词窗口配置（对齐方式、字体、字号），
 // 并转成字符串键值写入 config map（对齐方式映射为 C++ 语义数字码）。
 // 配置只在设置时发送；若此时尚未连接，连接（含重连）成功后自动补发。
-func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePrimary, sizeSecondary int) {
+func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePrimary, sizeSecondary int, colorPrimary, colorSecondary string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -75,6 +75,13 @@ func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePri
 		"font_family":      fontFamily,
 		"size_primary":     strconv.Itoa(sizePrimary),
 		"size_secondary":   strconv.Itoa(sizeSecondary),
+	}
+	// 颜色：非空才下发（留空 = C++ 侧默认值）
+	if colorPrimary != "" {
+		cfg["color_primary"] = colorPrimary
+	}
+	if colorSecondary != "" {
+		cfg["color_secondary"] = colorSecondary
 	}
 	if equalStringMap(w.taskbarConfig, cfg) {
 		return // 配置未变化
