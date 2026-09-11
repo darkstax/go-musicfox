@@ -107,6 +107,7 @@ func (p *Player) commitGaplessTransition(transition player.GaplessTransition) {
 	p.LocatePlayingSong()
 	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 	p.updateDesktopLyrics()
+	p.pushTaskbarLyric()
 	p.netease.Rerender(false)
 	go notify.Notify(notify.NotifyContent{
 		Title:   "正在播放: " + song.Name,

@@ -81,6 +81,8 @@ type Player struct {
 
 	lyricService *lyric.Service
 
+	taskbarPipeWriter *lyric.LyricPipeWriter // Taskbar-Lyrics 命名管道输出（nil=未启用）
+
 	playErrCount    int // 错误计数，当错误连续超过5次，停止播放
 	stateHandler    *control.RemoteControl
 	ctrl            chan CtrlSignal
@@ -116,6 +118,21 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 		ctrl:            make(chan CtrlSignal, 10),
 		reporter:        reporter.NewService(reporterOptions...),
 	}
+	if configs.AppConfig.Main.Lyric.TaskbarPipe {
+		// 工具未运行时自动拉起（搜索：taskbarPipeBin 配置 → 安装目录 → 同目录 → PATH）
+		lyric.EnsureTaskbarLyricsRunning(configs.AppConfig.Main.Lyric.TaskbarPipeBin)
+		p.taskbarPipeWriter = lyric.NewLyricPipeWriter()
+		// 任务栏歌词窗口配置：连接建立后由 writer 自动补发 config 消息
+		lyricCfg := configs.AppConfig.Main.Lyric
+		p.taskbarPipeWriter.SetTaskbarConfig(
+			lyricCfg.TaskbarAlignment,
+			lyricCfg.TaskbarFontFamily,
+			lyricCfg.TaskbarFontSizePrimary,
+			lyricCfg.TaskbarFontSizeSecondary,
+			lyricCfg.TaskbarColorPrimary,
+			lyricCfg.TaskbarColorSecondary,
+		)
+	}
 	var ctx context.Context
 	ctx, p.cancel = context.WithCancel(context.Background())
 
@@ -149,6 +166,9 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 			case s := <-p.StateChan():
 				p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 				p.updateDesktopLyrics()
+				// updateDesktopLyrics 在桌面歌词未启用/隐藏时会早退，
+				// 任务栏推送独立挂钩，保证桌面歌词关闭时仍工作
+				p.pushTaskbarLyric()
 				if s != types.Stopped {
 					p.netease.Rerender(false)
 					break
@@ -179,6 +199,7 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 
 				// Update desktop lyrics
 				p.updateDesktopLyrics()
+				p.pushTaskbarLyric()
 
 				if p.renderTicker != nil {
 					select {
@@ -522,6 +543,27 @@ func (p *Player) setShuffle(shuffleType any) {
 	}
 }
 
+// pushTaskbarLyric 推送当前歌词到 Taskbar-Lyrics 命名管道（未启用时为空操作）。
+// 取行/secondary 优先级等纯逻辑已下沉到 lyric.BuildTaskbarLyric（跨平台可测）。
+func (p *Player) pushTaskbarLyric() {
+	if p.taskbarPipeWriter == nil || p.lyricService == nil {
+		return
+	}
+
+	state := p.lyricService.State()
+	primary, secondary := lyric.BuildTaskbarLyric(state)
+
+	// 间奏/空段落处理：当前行内容为空但歌词集非空（主歌副歌间隔、暂停）时
+	// 不推送——任务栏保持上一行歌词显示，而不是清空成占位文本。
+	// 无歌词（歌词集为空）时仍照常推空串，C++ 侧显示"等待 go-musicfox…"占位。
+	if lyric.ShouldSkipTaskbarPush(primary, lyric.HasLyricLines(state)) {
+		return
+	}
+
+	// 内容变化时才写管道（内部节流），避免每个 tick 都写
+	p.taskbarPipeWriter.PushLyric(primary, secondary)
+}
+
 // Close 关闭
 func (p *Player) Close() error {
 	// 退出前上报
@@ -530,6 +572,9 @@ func (p *Player) Close() error {
 	p.cancel()
 	if p.stateHandler != nil {
 		p.stateHandler.Release()
+	}
+	if p.taskbarPipeWriter != nil {
+		_ = p.taskbarPipeWriter.Close()
 	}
 	p.Player.Close()
 	return nil
