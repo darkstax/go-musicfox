@@ -213,7 +213,9 @@ type LyricConfig struct {
 	TaskbarPipe bool `koanf:"taskbarPipe"`
 	// Taskbar-Lyrics 可执行文件路径（可选）；为空时自动搜索：安装目录 → musicfox 同目录 → PATH
 	TaskbarPipeBin string `koanf:"taskbarPipeBin"`
-	// 任务栏歌词原文颜色（十六进制 0xAARRGGBB，如 0xFFFFFFFF 白；
+	// 任务栏歌词原文颜色（仅十六进制：0xAARRGGBB 或裸 AARRGGBB/RRGGBB，
+	// 如 0xFFFFFFFF / FFFFFFFF / 4FC3F7（6 位自动补不透明 alpha）；
+	// 其余格式非法，musicfox 侧告警并按留空下发；
 	// 留空 = 跟随 Windows 浅色/深色主题自动选色（推荐），显式设置 = 固定颜色覆盖）
 	TaskbarColorPrimary string `koanf:"taskbarColorPrimary"`
 	// 任务栏歌词翻译/下一行颜色（同上格式；留空 = 跟随主题，显式设置 = 固定颜色覆盖）

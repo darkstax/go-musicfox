@@ -486,6 +486,35 @@ cornerRadius = 16.0
 <details>
 <summary>
 
+### Windows 任务栏歌词
+</summary>
+通过命名管道把当前歌词（含翻译）推送到独立工具
+[Taskbar-Lyrics](https://github.com/darkstax/Taskbar-Lyrics)，在 Windows 11 任务栏上实时显示。
+
+#### 配置
+
+```toml
+[main.lyric]
+taskbarPipe = true                   # 启用任务栏歌词输出（musicfox 自动拉起工具）
+taskbarAlignment = "auto"            # 对齐：auto/left/center/right
+taskbarFontFamily = "Microsoft YaHei UI"
+taskbarFontSizePrimary = 14          # 原文行字号
+taskbarFontSizeSecondary = 14        # 翻译/下一行字号
+taskbarColorPrimary = ""             # 原文颜色：留空=跟随系统浅色/深色主题（推荐）；
+                                     # 十六进制（0xAARRGGBB 或裸 AARRGGBB/RRGGBB）= 固定覆盖；
+                                     # 非法格式会告警并按留空处理
+taskbarColorSecondary = ""           # 翻译/下一行颜色（同上）
+```
+
+> **版本耦合提醒**：颜色 key 始终下发（含空串，用于表达“回到跟随主题”），
+> 需配套 **taskbar-lyrics ≥ 2026-09 主题跟随版（commit c0e565c 之后）**：旧版 C++
+> 用 `std::stoul("")` 解析空串会抛异常导致其崩溃；旧版 musicfox + 新版工具仍兼容。
+> 工具无内嵌版本字符串，以安装/构建日期区分。
+
+</details>
+<details>
+<summary>
+
 ### 启动动画
 </summary>
 

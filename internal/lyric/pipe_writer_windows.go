@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,38 @@ import (
 
 // taskbarPipeName 是 Taskbar-Lyrics 独立 EXE 的命名管道名称（协议已冻结）。
 const taskbarPipeName = `\\.\pipe\go-musicfox.lyric.v1`
+
+// taskbarColorRe 校验颜色配置格式（审查修复 R1，与 C++ 侧 ParseColorValue 对齐）：
+// 可选 0x/0X 前缀 + 恰好 6 位十六进制（RRGGBB，C++ 侧自动补 FF alpha）
+// 或 8 位十六进制（AARRGGBB）。
+var taskbarColorRe = regexp.MustCompile(`^(?:0[xX])?[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$`)
+
+// isTaskbarColorValid 空串（跟随主题）、theme/auto 关键字（C++ 侧同义：清除
+// 覆盖回到跟随，大小写不敏感）与合法 hex 均放行，其余非法。
+func isTaskbarColorValid(value string) bool {
+	if value == "" {
+		return true
+	}
+	lower := strings.ToLower(value)
+	if lower == "theme" || lower == "auto" {
+		return true
+	}
+	return taskbarColorRe.MatchString(value)
+}
+
+// sanitizeTaskbarColor 轻量颜色格式校验：空串/theme/auto/合法 hex 原样返回；
+// 非法值 slog.Warn 一次并按空串下发（回到跟随主题）——避免非法值在
+// C++ 侧被静默忽略（用户感知为“配了颜色没反应”，日志也不同步）。
+// 注：选择“按空串下发”而非“原样下发”，是因为 C++ 侧对非法值的最终行为
+// 就是保持当前值，不如在源头显式回到确定的跟随态。
+func sanitizeTaskbarColor(key, value string) string {
+	if isTaskbarColorValid(value) {
+		return value
+	}
+	slog.Warn("Taskbar lyric: invalid color config, sent as empty (follow system theme)",
+		"key", key, "value", value)
+	return ""
+}
 
 // taskbarPipeMaxBackoff 是连接失败重试的最大退避间隔。
 const taskbarPipeMaxBackoff = 5 * time.Second
@@ -65,7 +99,8 @@ func NewLyricPipeWriter() *LyricPipeWriter {
 
 // SetTaskbarConfig 设置任务栏歌词窗口配置（对齐、字体、字号、颜色），
 // 并转成字符串键值写入 config map（对齐方式映射为 C++ 语义数字码）。
-// 颜色 key 始终下发：留空 = 跟随系统主题，非空 = 固定颜色覆盖。
+// 颜色 key 始终下发：留空 = 跟随系统主题，非空 = 固定颜色覆盖；
+// 非法格式按留空处理并告警（见 sanitizeTaskbarColor，审查修复 R1）。
 // 配置只在设置时发送；若此时尚未连接，连接（含重连）成功后自动补发。
 func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePrimary, sizeSecondary int, colorPrimary, colorSecondary string) {
 	w.mu.Lock()
@@ -81,8 +116,8 @@ func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePri
 	// “跟随 Windows 浅色/深色主题自动选色”；非空 = 固定颜色覆盖。
 	// （旧语义“非空才下发”无法表达“改回留空”，C++ 侧 config 缓存只覆盖
 	// 不清空，会残留上次的显式颜色，故改为全量下发。）
-	cfg["color_primary"] = colorPrimary
-	cfg["color_secondary"] = colorSecondary
+	cfg["color_primary"] = sanitizeTaskbarColor("taskbarColorPrimary", colorPrimary)
+	cfg["color_secondary"] = sanitizeTaskbarColor("taskbarColorSecondary", colorSecondary)
 	if equalStringMap(w.taskbarConfig, cfg) {
 		return // 配置未变化
 	}

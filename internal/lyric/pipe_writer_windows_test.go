@@ -69,6 +69,10 @@ func captureConfigWire(t *testing.T, w *LyricPipeWriter, timeout time.Duration) 
 		}
 		return out
 	case <-time.After(timeout):
+		// 超时分支先关读端，驱动后台阻塞 ReadFile 退出（审查 Y6），
+		// 避免 goroutine 泄漏到测试结束后仍持有句柄；
+		// 读端由本函数接管，t.Cleanup 仍会再 Close（对已关闭句柄为幂等错误，忽略）。
+		_ = windows.CloseHandle(read)
 		t.Fatal("读取管道数据超时")
 		return nil
 	}
@@ -151,6 +155,39 @@ func TestAlignmentCodeMapping(t *testing.T) {
 		if got := taskbarAlignmentCode(in); got != want {
 			t.Errorf("taskbarAlignmentCode(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestSanitizeTaskbarColor 覆盖审查修复 R1 的源头校验：合法 hex（含/不含
+// 0x 前缀、6/8 位）原样透传；空串与 theme/auto 关键字放行（C++ 侧同义：
+// 清除覆盖回跟随）；非法值（纯十进制短串、其它长度、非 hex 字符、9 位）
+// 按空串下发（回到跟随主题）。
+func TestSanitizeTaskbarColor(t *testing.T) {
+	valid := []string{"", "FFFFFFFF", "FF4FC3F7", "0xFFFFFFFF", "0xff4fc3f7", "4FC3F7", "0x1A2b3C", "000000", "theme", "AUTO"}
+	for _, v := range valid {
+		if got := sanitizeTaskbarColor("taskbarColorPrimary", v); got != v {
+			t.Errorf("合法值应原样透传: %q → %q", v, got)
+		}
+	}
+	invalid := []string{"abc", "12345", "4FC3F7890", "GGGGGG", "0x", "0x12345", "#FFFFFF", "FF4FC3F"}
+	for _, v := range invalid {
+		if got := sanitizeTaskbarColor("taskbarColorPrimary", v); got != "" {
+			t.Errorf("非法值应按空串下发: %q → %q", v, got)
+		}
+	}
+}
+
+// TestSetTaskbarConfigInvalidColorBecomesEmpty 集成断言：非法颜色经
+// SetTaskbarConfig 后在 config map 里变为空串（下发即跟随）。
+func TestSetTaskbarConfigInvalidColorBecomesEmpty(t *testing.T) {
+	w := NewLyricPipeWriter()
+	w.SetTaskbarConfig("auto", "Microsoft YaHei UI", 14, 14, "4FC3F7890", "abc")
+	if w.taskbarConfig["color_primary"] != "" || w.taskbarConfig["color_secondary"] != "" {
+		t.Errorf("非法颜色应被替换为空串: %v", w.taskbarConfig)
+	}
+	w.SetTaskbarConfig("auto", "Microsoft YaHei UI", 14, 14, "FF4FC3F7", "0xFFFFFFFF")
+	if w.taskbarConfig["color_primary"] != "FF4FC3F7" || w.taskbarConfig["color_secondary"] != "0xFFFFFFFF" {
+		t.Errorf("合法颜色应原样下发: %v", w.taskbarConfig)
 	}
 }
 
