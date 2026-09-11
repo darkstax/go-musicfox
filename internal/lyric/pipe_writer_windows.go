@@ -27,6 +27,7 @@ var taskbarColorRe = regexp.MustCompile(`^(?:0[xX])?[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]
 // isTaskbarColorValid 空串（跟随主题）、theme/auto 关键字（C++ 侧同义：清除
 // 覆盖回到跟随，大小写不敏感）与合法 hex 均放行，其余非法。
 func isTaskbarColorValid(value string) bool {
+	value = strings.TrimSpace(value) // 与 C++ 侧 ParseColorValue 的 trim 对齐（审查 N2）
 	if value == "" {
 		return true
 	}

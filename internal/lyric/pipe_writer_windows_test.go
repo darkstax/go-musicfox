@@ -169,6 +169,10 @@ func TestSanitizeTaskbarColor(t *testing.T) {
 			t.Errorf("合法值应原样透传: %q → %q", v, got)
 		}
 	}
+	// 首尾空白与 C++ 侧 trim 对齐后仍按 trim 结果判定（审查 N2）。
+	if got := sanitizeTaskbarColor("taskbarColorPrimary", "  FF4FC3F7  "); got != "  FF4FC3F7  " {
+		t.Errorf("含空白合法值应放行（C++ 侧 trim）: %q", got)
+	}
 	invalid := []string{"abc", "12345", "4FC3F7890", "GGGGGG", "0x", "0x12345", "#FFFFFF", "FF4FC3F"}
 	for _, v := range invalid {
 		if got := sanitizeTaskbarColor("taskbarColorPrimary", v); got != "" {
