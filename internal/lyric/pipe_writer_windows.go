@@ -151,6 +151,9 @@ func (w *LyricPipeWriter) PushLyric(primary, secondary string) {
 			// 工具未启动：内容保持待推送状态，退避到期后由下次推送重试
 			return
 		}
+		// 刚建立连接（含重连/工具重启）：读端无任何历史状态，当前行必须重发，
+		// 否则任务栏会停留在占位文本直到下一次歌词行变化
+		changed = true
 	}
 
 	if !changed {
