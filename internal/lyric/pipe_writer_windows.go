@@ -63,8 +63,9 @@ func NewLyricPipeWriter() *LyricPipeWriter {
 	return &LyricPipeWriter{backoff: time.Second}
 }
 
-// SetTaskbarConfig 设置任务栏歌词窗口配置（对齐方式、字体、字号），
+// SetTaskbarConfig 设置任务栏歌词窗口配置（对齐、字体、字号、颜色），
 // 并转成字符串键值写入 config map（对齐方式映射为 C++ 语义数字码）。
+// 颜色 key 始终下发：留空 = 跟随系统主题，非空 = 固定颜色覆盖。
 // 配置只在设置时发送；若此时尚未连接，连接（含重连）成功后自动补发。
 func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePrimary, sizeSecondary int, colorPrimary, colorSecondary string) {
 	w.mu.Lock()
@@ -76,13 +77,12 @@ func (w *LyricPipeWriter) SetTaskbarConfig(alignment, fontFamily string, sizePri
 		"size_primary":     strconv.Itoa(sizePrimary),
 		"size_secondary":   strconv.Itoa(sizeSecondary),
 	}
-	// 颜色：非空才下发（留空 = C++ 侧默认值）
-	if colorPrimary != "" {
-		cfg["color_primary"] = colorPrimary
-	}
-	if colorSecondary != "" {
-		cfg["color_secondary"] = colorSecondary
-	}
+	// 颜色：始终下发（含空串）。留空时下发 ""，C++ 侧据此回到
+	// “跟随 Windows 浅色/深色主题自动选色”；非空 = 固定颜色覆盖。
+	// （旧语义“非空才下发”无法表达“改回留空”，C++ 侧 config 缓存只覆盖
+	// 不清空，会残留上次的显式颜色，故改为全量下发。）
+	cfg["color_primary"] = colorPrimary
+	cfg["color_secondary"] = colorSecondary
 	if equalStringMap(w.taskbarConfig, cfg) {
 		return // 配置未变化
 	}
