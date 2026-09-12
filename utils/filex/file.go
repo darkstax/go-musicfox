@@ -4,12 +4,20 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 )
 
 func FileOrDirExists(filename string) bool {
 	_, err := os.Stat(filename)
 	return !os.IsNotExist(err)
+}
+
+// EmbedPath builds a path inside the embedded FS. embed.FS keys always use
+// forward slashes, so path.Join (not filepath.Join) must be used to stay
+// correct on Windows, where filepath.Join would emit backslashes.
+func EmbedPath(elem ...string) string {
+	return path.Join(elem...)
 }
 
 func ReadFileFromEmbed(src string) ([]byte, error) {
@@ -56,7 +64,7 @@ func CopyDirFromEmbed(src, dst string) error {
 		return err
 	}
 	for _, fd := range fds {
-		srcfp := filepath.Join(src, fd.Name())
+		srcfp := EmbedPath(src, fd.Name())
 		dstfp := filepath.Join(dst, fd.Name())
 
 		if fd.IsDir() {

@@ -66,7 +66,9 @@ func loadBuiltinThemes() map[string]*ThemeFile {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".toml") {
 			continue
 		}
-		data, err := filex.ReadFileFromEmbed(filepath.Join(BuiltinThemesDir, entry.Name()))
+		// embed.FS requires slash-separated paths; filepath.Join would produce
+		// backslashes on Windows and every built-in theme read would fail.
+		data, err := filex.ReadFileFromEmbed(filex.EmbedPath(BuiltinThemesDir, entry.Name()))
 		if err != nil {
 			slog.Warn("failed to read built-in theme file", "file", entry.Name(), "err", err)
 			continue

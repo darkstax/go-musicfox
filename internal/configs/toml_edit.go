@@ -25,7 +25,11 @@ func SetTOMLValue(path string, keyPath []string, value any) error {
 		return fmt.Errorf("stat TOML file: %w", err)
 	}
 
-	document, err := tomledit.Parse(data)
+	// The edit parser rejects a leading UTF-8 BOM (common on files rewritten by
+	// Windows editors); parse without it and write it back unchanged.
+	parseData, hadBOM := stripBOM(data)
+
+	document, err := tomledit.Parse(parseData)
 	if err != nil {
 		return fmt.Errorf("parse TOML file: %w", err)
 	}
@@ -33,7 +37,7 @@ func SetTOMLValue(path string, keyPath []string, value any) error {
 		return fmt.Errorf("set TOML value: %w", err)
 	}
 
-	return replaceTOMLFile(path, document.Bytes(), info.Mode().Perm())
+	return replaceTOMLFile(path, restoreBOM(document.Bytes(), hadBOM), info.Mode().Perm())
 }
 
 func tomlEditValue(value any) any {

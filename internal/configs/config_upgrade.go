@@ -1,6 +1,7 @@
 package configs
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"sort"
@@ -30,6 +31,11 @@ func UpgradeConfig(path string) (int, error) {
 		return 0, fmt.Errorf("read embedded default TOML: %w", err)
 	}
 
+	// go-toml/v2 (both the decoder and the edit parser) rejects a leading UTF-8
+	// BOM, which Windows editors commonly add. Strip it for parsing and prepend
+	// it back on write so the file keeps its original byte-level shape.
+	userConfig, hadBOM := stripBOM(userConfig)
+
 	upgraded, added, err := upgradeTOML(userConfig, defaultConfig)
 	if err != nil {
 		return 0, err
@@ -37,10 +43,29 @@ func UpgradeConfig(path string) (int, error) {
 	if added == 0 {
 		return 0, nil
 	}
-	if err := replaceTOMLFile(path, upgraded, info.Mode().Perm()); err != nil {
+	if err := replaceTOMLFile(path, restoreBOM(upgraded, hadBOM), info.Mode().Perm()); err != nil {
 		return 0, err
 	}
 	return added, nil
+}
+
+// utf8BOM is the byte-order mark some Windows editors prepend to text files.
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// stripBOM removes a leading UTF-8 BOM, reporting whether one was present.
+func stripBOM(data []byte) ([]byte, bool) {
+	if bytes.HasPrefix(data, utf8BOM) {
+		return data[len(utf8BOM):], true
+	}
+	return data, false
+}
+
+// restoreBOM re-prepends a BOM stripped by stripBOM before writing back.
+func restoreBOM(data []byte, hadBOM bool) []byte {
+	if !hadBOM {
+		return data
+	}
+	return append(append([]byte{}, utf8BOM...), data...)
 }
 
 // tomlTableKeyOrder returns the keys visible at the given tablePath in the

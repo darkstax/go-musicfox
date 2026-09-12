@@ -41,6 +41,21 @@ func assertThemeColor(t *testing.T, got, want color.Color, label string) {
 	}
 }
 
+func TestBuiltinThemesLoadOnEveryPlatform(t *testing.T) {
+	// Regression: built-in theme paths were built with filepath.Join, which
+	// produces backslash separators on Windows while embed.FS keys are
+	// slash-only — every built-in theme failed to load there.
+	themes := loadBuiltinThemes()
+	if len(themes) == 0 {
+		t.Fatal("no built-in themes loaded")
+	}
+	for _, name := range []string{"Default", "Dracula", "GitHub", "Gruvbox", "Nord", "Transparent"} {
+		if _, ok := themes[name]; !ok {
+			t.Fatalf("built-in theme %q missing (loaded: %d)", name, len(themes))
+		}
+	}
+}
+
 func TestBuiltinThemesStatusBarFontsMatchDefault(t *testing.T) {
 	themes := loadBuiltinThemes()
 	defaultTheme, ok := themes["Default"]
