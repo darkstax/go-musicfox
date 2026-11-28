@@ -5,8 +5,8 @@ import (
 )
 
 var (
-	// AppVersion Inject by -ldflags
-	AppVersion   = "v5.0.0"
+	// AppVersion Inject by -ldflags (fallback value for builds without ldflags)
+	AppVersion   = "v5.1.1-taskbarlyrics"
 	BuildTags    = ""
 	LastfmKey    = ""
 	LastfmSecret = ""

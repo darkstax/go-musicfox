@@ -1,57 +1,51 @@
-# go-musicfox v5.1.0
+# go-musicfox v5.1.1-taskbarlyrics
 
-## 1. 网页登录（macOS / Windows / Linux）
+本版基于上游 v5.1.1，并重新接入 Windows 任务栏歌词能力。
 
-全新的「网页登录」入口：弹出原生浏览器窗口加载网易云网页版登录页面，通过原生 Cookie API 每 ~1 秒轮询检测登录 Cookie（`MUSIC_U`，HttpOnly 属性，`document.cookie` 无法读取），拿到后自动完成登录校验，**三平台均已支持**。
+## 1. Windows 任务栏歌词（本分支特性）
 
-### 平台实现
+通过命名管道把当前歌词行（含翻译）推送到独立工具 [Taskbar-Lyrics](https://github.com/darkstax/Taskbar-Lyrics)，在 Windows 11 任务栏上实时显示。
 
-- **macOS**：WKWebView 原生窗口（purego + objc 桥接，无 CGO），非持久化数据存储（内存不落盘，不留痕）；窗口显示期间自动切换应用激活策略，所有退出路径（成功 / 用户关窗 / 取消）均恢复
-- **Windows**：WebView2 原生窗口（Win11 自带 Runtime），单 UI 线程模型承载建窗、环境创建与 Cookie 轮询；使用 13thgoutham/go-webview2 fork，修复了新版 Go 编译回调参数限制导致的启动 panic
-- **Linux**：WebKitGTK 原生窗口（purego 直调，零 CGO），运行时优先加载 6.0 栈，自动回退 4.1 / 4.0 旧版 API，覆盖 Debian 11/12、Ubuntu 22.04 等旧发行版；无 DISPLAY/WAYLAND_DISPLAY 时自动降级
+- **自动拉起**：`taskbarPipe = true` 时按「配置路径 → 安装目录 → 同目录 → PATH」顺序查找并启动工具
+- **管道自适应**：懒连接 + 1s/2s/5s 退避重连；断线重连后自动补发配置，新连接视为读端无状态并强制重推当前行，避免停留在占位文本
+- **内容去重节流**：状态未变化时不下发，减少管道写入
+- **翻译与间奏处理**：次要行优先取当前行翻译，无翻译时取下一行原文（LRC / YRC 同逻辑）；间奏空行自动抑制
+- **颜色可配置**：`taskbarColorPrimary` / `taskbarColorSecondary` 留空即跟随 Windows 浅色/深色主题（推荐），也可用十六进制固定覆盖；非法格式告警一次并按留空处理
+- **可配置外观**：对齐方式（auto/left/center/right）、字体族、原文/翻译字号
 
-### 不可用降级
+颜色 key 始终下发（含空串，用于表达「回到跟随主题」），需配套 **taskbar-lyrics ≥ 2026-09 主题跟随版**；旧版工具用 `std::stoul("")` 解析空串会崩溃。
 
-- **入口自动隐藏**：WebView 检测不可用时（非三平台、Linux 缺少 WebKitGTK 运行库、Windows 缺少 WebView2 Runtime），Login 页「网页登录」按钮自动隐藏，鼠标 / 键盘导航同步跳过，不残留无效入口
-- **错误提示兜底**：窗口打开失败时（如 GTK 初始化失败）页面显示明确错误信息，而不是静默失败
-- **诊断日志**：Linux 库加载失败时输出 dlopen 诊断日志，便于排查缺失的运行库
+## 2. 主题化播放栏配色（上游）
 
----
+- 播放栏歌名、进度时间、hover 高亮、状态栏 `musicfox` 标识与进度条已填充渐变默认继承主题调色板，不再回落固定 ANSI 值
+- 新增主题键 `playbarSong` / `playbarTime` / `playbarHover` / `statusBarLogo` / `playbarProgressStart` / `playbarProgressEnd`，6 个内置主题均已补齐
+- `playbarMode` / `Volume` / `Playing` / `Paused` / `Heart*` / `Artist` 未配置时同样回落到调色板语义色
 
-## 2. 崩溃诊断与日志
+## 3. 歌词加载可取消（上游）
 
-- **崩溃记录**：panic / 崩溃自动写入日志文件，并附带上报提示信息，便于反馈问题
-- **Windows 控制台恢复**：Windows 下异常退出后正确恢复控制台状态与崩溃日志
-- **超大日志截断**：日志文件超过大小限制时直接截断而非重命名为 `.old`，避免日志丢失
-- **原生库优雅降级**：MediaPlayer / UserNotifications / WebKitGTK 等框架加载失败时静默降级——对应功能（Now Playing 远程控制 / 系统通知 / 网页登录）自动禁用，不影响主应用启动
+- 新增 `lyric.Service.LoadSong`：调用线程只登记请求，网络获取在后台进行且不持状态锁
+- 快速切歌时取消上一次加载，提交前检查取消状态，修复旧歌词（含相同歌曲 ID 的旧请求）覆盖新歌词的竞态
+- `track.Manager.GetLyric` 用 `singleflight` 合并并发请求，调用方可独立取消等待
+- 播放器关闭时取消加载并清空状态
 
----
+## 4. 歌单详情改用 v6 接口（上游）
 
-## 3. 渲染与性能优化
+- 升级 netease-music SDK 至 v1.7.0，歌单详情改用 `/api/v6/playlist/detail`
+- 校验 JSON 业务码与歌单对象；`tracks` 缺失时用 `trackIds` 回填歌曲
 
-- **渲染帧率限制**：限制 UI 渲染频率，消除每帧渲染开销（渲染器输出缓存、背景缓存等），高刷新率下 CPU 占用显著下降
-- **频谱渲染器重构**：频谱 / 声谱图 / 示波器 / 李萨如渲染器全面重构，支持更多渲染模式与更稳定的性能
-- **按墙钟时间滚动**：声谱图与歌词滚动速度不再随帧率变化（修复 60 FPS 下滚动速度是 5 FPS 的 12 倍的问题）
-- **封面渲染优化**：Kitty 封面图渲染优化——透明背景下封面渲染在文本下层、弹窗自然遮挡（无需碰撞检测），背景透明度变化时自动失效缓存重新渲染
-- **MPRIS 节流**：Linux 下 MPRIS 状态更新节流，避免频繁 D-Bus 调用
-- **滚动条优化**：横向滚动条渲染优化
+## 5. 其他（上游）
 
----
-
-## 4. 播放器稳定性修复
-
-- **MPV**：命令连接增加排空 goroutine，防止 mpv 发送缓冲堆积导致卡死；切歌增加 file-loaded 超时 watchdog 兜底（#615）
-- **Beep**：修复播放期间进度与时间持续落后于真实播放进度的问题（#611）
-- **Beep**：修复切歌时 timer 与 streamer 的数据竞态（可能导致 nil 接口 panic）
-- **频谱**：修复 oscilloscope / vectorscope 在高渲染帧率下的采样数据竞态损坏
-- **计时器**：Timer 字段并发访问竞态修复（`-race` 回归测试覆盖）
+- `github.com/klauspost/compress` v1.18.2 → v1.18.7
+- vendor 目录同步；CI 固定 opencode action 版本
 
 ---
 
-## 5. 其他修复与优化
+## 6. v5.1.0 回顾
 
-- **FLAC 下载**：修复 FLAC 格式下载缺少专辑封面的问题（#606）
-- **二维码登录**：优化二维码登录请求——模拟 Chrome TLS ClientHello 指纹并附带完整浏览器请求头，规避服务端对非浏览器客户端的反爬检测（462 风控）
-- **退出死锁**：修复退出确认后界面死锁问题
-- **封面渲染**：修复取消渲染时 goroutine 卡死问题
-- **Last.fm 授权页面**：重构支持鼠标交互（hover / 点击），与其他自定义页面体验一致
+- **网页登录**：macOS WKWebView / Windows WebView2 / Linux WebKitGTK 三平台原生窗口，轮询 `MUSIC_U` Cookie 自动登录；检测不可用时入口自动隐藏，失败有明确错误提示
+- **崩溃诊断**：panic 自动落盘日志并提示上报；Windows 异常退出恢复控制台；超大日志截断不丢；原生库加载失败静默降级
+- **渲染与性能**：渲染帧率限制、频谱渲染器重构、按墙钟时间滚动、Kitty 封面渲染优化、MPRIS 节流
+- **播放器稳定性**：mpv 命令连接排空与 file-loaded watchdog、beep 进度落后与切歌竞态修复、频谱采样竞态修复
+- **其他**：FLAC 下载补封面、二维码登录模拟 Chrome TLS 指纹规避 462 风控、退出死锁与封面取消渲染卡死修复
+
+历史版本的完整条目见仓库根目录 `CHANGELOG.md`。
