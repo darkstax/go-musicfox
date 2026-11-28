@@ -1,5 +1,19 @@
 
-5.1.1
+5.1.1-taskbarlyrics
+=============
+2026-11-28
+
+本分支基于上游 v5.1.1，重新接入 Windows 任务栏歌词（Taskbar-Lyrics）能力。
+
+* feat(lyric): 任务栏歌词回迁适配主线歌词架构（命名管道 / 翻译 / 颜色可配置 / 自动拉起） (3386a12a)
+* feat(lyric): 任务栏歌词颜色 key 始终下发，留空即跟随 Windows 浅色/深色主题 (c3bc500d)
+* fix(lyric): 任务栏颜色配置源头校验，非法格式告警并按留空下发 (a8f36fe3)
+* fix(lyric): 颜色校验前 TrimSpace，对齐 C++ 侧 trim 语义 (018dc219)
+* fix(lyric): 任务栏歌词管道重连后补发当前行，避免停留在占位文本 (ae573fde)
+* fix(configs): upgrade-config 接受 UTF-8 BOM；Windows 下内置主题按 slash 路径加载 (9f90da76)
+* chore: 合并上游 v5.1.1（主题化播放栏配色 / 歌词加载可取消 / 歌单 v6 详情） (b8029f77)
+
+上游 v5.1.1 变更
 =============
 2026-11-27
 
