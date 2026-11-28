@@ -32,10 +32,13 @@ func checkUpdateNotificationMsg(hasUpdate bool, latestVersion string) model.Show
 	case hasUpdate:
 		spec = buildToastNotificationSpec(newVersionNotifyContent(latestVersion), notify.ToastInfo, open.Start)
 	case latestVersion != "":
+		// Keep the verdict first: notification bodies are truncated by width
+		// rather than wrapped, so a long version string must not push the
+		// outcome out of view on narrow terminals.
 		spec = model.NotificationSpec{
 			Level:   model.NotificationSuccess,
 			Title:   "检查更新",
-			Message: types.AppVersion + " 已是最新版本",
+			Message: "已是最新版本（" + types.AppVersion + "）",
 		}
 	default:
 		spec = model.NotificationSpec{
