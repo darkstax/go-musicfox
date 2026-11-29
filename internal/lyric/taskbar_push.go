@@ -66,6 +66,20 @@ func ShouldSkipTaskbarPush(primary string, hasLyricLines bool) bool {
 	return primary == "" && hasLyricLines
 }
 
+// ShouldSkipTaskbarPushForState 是任务栏推送的完整边界判定，供 internal/ui 直接调用。
+//
+// 相比 ShouldSkipTaskbarPush，它额外区分「异步加载转换期」：切歌时
+// lyric.Service 会先同步清空状态再异步拉取，此间 State() 报
+// IsRunning=false 且无歌词行，若按"无歌词集 → 推空串"处理，C++ 侧会
+// 闪回"等待 go-musicfox…"占位。加载期间应保持上一行显示。
+func ShouldSkipTaskbarPushForState(state State) bool {
+	if state.IsLoading {
+		return true
+	}
+	primary, _ := BuildTaskbarLyric(state)
+	return ShouldSkipTaskbarPush(primary, HasLyricLines(state))
+}
+
 // JoinYRCWords 将 YRC 行的 Words 顺序拼接为纯文本（与歌词渲染的拼接方式一致）。
 func JoinYRCWords(line YRCLine) string {
 	var b strings.Builder

@@ -28,6 +28,11 @@ type State struct {
 	TranslatedFragments map[int64]string
 	CurrentIndex        int
 	IsRunning           bool
+	// IsLoading reports that an asynchronous load is in flight. During this
+	// window the state has already been reset, so IsRunning is false and
+	// Fragments is empty; callers that display "no lyrics" to the user must
+	// treat it as a transition rather than as a song without lyrics.
+	IsLoading bool
 	// Word-by-word lyric data
 	YRCLines        []YRCLine
 	YRCLineIndex    int  // Current word-by-word lyric line index
@@ -75,6 +80,7 @@ type Service struct {
 	// Internal state & configuration
 	currentIndex    int
 	isRunning       bool
+	loading         bool // An asynchronous load is in flight
 	showTranslation bool
 	showYRC         bool // Enable word-by-word lyric mode
 	offset          time.Duration
@@ -82,6 +88,7 @@ type Service struct {
 
 	mu         sync.RWMutex
 	loadCancel context.CancelFunc
+	loadSeq    int64 // Identifies the newest load request (see beginLoad)
 }
 
 // NewService creates a new lyric service.
@@ -104,9 +111,10 @@ func (s *Service) LoadSong(ctx context.Context, song structs.Song) {
 	if ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := s.beginLoad(ctx)
+	ctx, cancel, seq := s.beginLoad(ctx)
 	errorx.Go(func() {
 		defer cancel()
+		defer s.finishLoad(seq)
 		if err := s.loadSong(ctx, song); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Debug("Failed to load lyrics", "songId", song.Id, "error", err)
 		}
@@ -118,12 +126,13 @@ func (s *Service) SetSong(ctx context.Context, song structs.Song) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ctx, cancel := s.beginLoad(ctx)
+	ctx, cancel, seq := s.beginLoad(ctx)
 	defer cancel()
+	defer s.finishLoad(seq)
 	return s.loadSong(ctx, song)
 }
 
-func (s *Service) beginLoad(ctx context.Context) (context.Context, context.CancelFunc) {
+func (s *Service) beginLoad(ctx context.Context) (context.Context, context.CancelFunc, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loadCancel != nil {
@@ -131,8 +140,20 @@ func (s *Service) beginLoad(ctx context.Context) (context.Context, context.Cance
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s.loadCancel = cancel
+	s.loadSeq++
+	s.loading = true
 	s.resetState(true)
-	return ctx, cancel
+	return ctx, cancel, s.loadSeq
+}
+
+// finishLoad clears the loading flag, but only for the newest request. A stale
+// request finishing late must not clear the flag while a newer load still runs.
+func (s *Service) finishLoad(seq int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadSeq == seq {
+		s.loading = false
+	}
 }
 
 func (s *Service) loadSong(ctx context.Context, song structs.Song) error {
@@ -381,6 +402,7 @@ func (s *Service) State() State {
 		TranslatedFragments: s.transFragments,
 		CurrentIndex:        s.currentIndex,
 		IsRunning:           s.isRunning,
+		IsLoading:           s.loading,
 		YRCLines:            s.yrcLines,
 		YRCLineIndex:        s.yrcIndex,
 		YRCEnabled:          s.showYRC && len(s.yrcLines) > 0,
@@ -397,6 +419,8 @@ func (s *Service) Stop() {
 		s.loadCancel()
 		s.loadCancel = nil
 	}
+	s.loadSeq++ // invalidate any in-flight request's finishLoad
+	s.loading = false
 	s.resetState(false) // Full reset
 }
 

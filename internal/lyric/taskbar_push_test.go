@@ -1,6 +1,13 @@
 package lyric
 
-import "testing"
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-musicfox/go-musicfox/internal/structs"
+)
 
 func TestShouldSkipTaskbarPush(t *testing.T) {
 	cases := []struct {
@@ -109,5 +116,102 @@ func TestBuildTaskbarLyricYRC(t *testing.T) {
 	}
 	if HasLyricLines(State{}) {
 		t.Error("空状态 HasLyricLines 应为 false")
+	}
+}
+
+// 边界测试：任务栏推送的输入来自 State()，而上游把 SetSong（同步）改成了
+// LoadSong（异步）。异步加载在 beginLoad 里同步 resetState，因此从切歌那一刻
+// 起 State() 会短暂处于"无歌词但未在播放"状态。本测试锁定该转换期任务栏
+// 不应推空串——否则 C++ 侧会闪回"等待 go-musicfox…"占位。
+func TestBuildTaskbarLyricDuringAsyncTrackSwitch(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+
+	s := NewService(lyricFetchFunc(func(_ context.Context, song structs.Song) (structs.LRCData, error) {
+		if song.Id == 2 {
+			close(entered)
+			<-release
+		}
+		return structs.LRCData{Original: "[00:00.00]first line\n[00:05.00]second line"}, nil
+	}), false, 0, false)
+
+	if err := s.SetSong(context.Background(), structs.Song{Id: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s.UpdatePosition(0)
+	primary, _ := BuildTaskbarLyric(s.State())
+	if primary == "" {
+		t.Fatalf("expected lyric visible after synchronous load, got empty")
+	}
+
+	// 切歌：异步加载进行中，State() 已被 reset
+	s.LoadSong(context.Background(), structs.Song{Id: 2})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("asynchronous load did not start")
+	}
+
+	state := s.State()
+	primary, _ = BuildTaskbarLyric(state)
+	hasLines := HasLyricLines(state)
+	skip := ShouldSkipTaskbarPushForState(state)
+
+	t.Logf("during switch: IsRunning=%v IsLoading=%v fragments=%d primary=%q hasLines=%v skip=%v",
+		state.IsRunning, state.IsLoading, len(state.Fragments), primary, hasLines, skip)
+	if !state.IsLoading {
+		t.Fatalf("expected IsLoading during async switch, got %+v", state)
+	}
+	if !skip {
+		t.Errorf("during async switch push must be skipped, otherwise taskbar flickers to placeholder")
+	}
+
+	unblock()
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		state = s.State()
+		if !state.IsLoading {
+			if !state.IsRunning || len(state.Fragments) == 0 {
+				t.Fatalf("load finished without publishing lyrics: %+v", state)
+			}
+			if ShouldSkipTaskbarPushForState(state) {
+				t.Fatal("after load finished push must resume")
+			}
+			return
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("loading flag never cleared")
+		case <-ticker.C:
+		}
+	}
+}
+
+// TestStopClearsLoadingFlag 保证 Stop 后不会残留 loading 标记，
+// 否则任务栏在停止播放后会永久跳过推送（连占位文本都不清）。
+func TestStopClearsLoadingFlag(t *testing.T) {
+	entered := make(chan struct{})
+	s := NewService(lyricFetchFunc(func(ctx context.Context, _ structs.Song) (structs.LRCData, error) {
+		close(entered)
+		<-ctx.Done()
+		return structs.LRCData{}, ctx.Err()
+	}), false, 0, false)
+	s.LoadSong(context.Background(), structs.Song{Id: 1})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("load did not start")
+	}
+	if !s.State().IsLoading {
+		t.Fatal("expected IsLoading while fetching")
+	}
+	s.Stop()
+	if state := s.State(); state.IsLoading || state.IsRunning {
+		t.Fatalf("Stop must clear loading state: %+v", state)
 	}
 }

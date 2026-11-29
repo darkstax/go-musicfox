@@ -554,7 +554,9 @@ func (p *Player) pushTaskbarLyric() {
 	// 间奏/空段落处理：当前行内容为空但歌词集非空（主歌副歌间隔、暂停）时
 	// 不推送——任务栏保持上一行歌词显示，而不是清空成占位文本。
 	// 无歌词（歌词集为空）时仍照常推空串，C++ 侧显示"等待 go-musicfox…"占位。
-	if lyric.ShouldSkipTaskbarPush(primary, lyric.HasLyricLines(state)) {
+	// 切歌转换期（异步加载中，State 已被重置但新歌词未到）同样不推送，
+	// 否则任务栏会在拿到新歌词前闪回占位文本。
+	if lyric.ShouldSkipTaskbarPushForState(state) {
 		return
 	}
 
